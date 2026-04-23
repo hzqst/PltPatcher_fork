@@ -9,6 +9,7 @@ import os
 import idc
 import idaapi
 import idautils
+import ida_auto
 import ida_segment
 import ida_kernwin
 
@@ -122,6 +123,13 @@ class PltPatcherUIHooks(ida_kernwin.UI_Hooks):
 			print("[PltPatcher] Auto-patching PLT section...")
 			self.plugin.run(0)
 		self.unhook()
+
+def _wait_for_auto_analysis():
+	if ida_auto.auto_is_ok():
+		return
+
+	print("[PltPatcher] Waiting for IDA auto-analysis to finish...")
+	ida_auto.auto_wait()
 
 def get_dynamic_struct():
 	if get_dynamic_struct.dyn_data is None:
@@ -283,6 +291,7 @@ class PltPatcher(idaapi.plugin_t):
 	def run(self, arg):
 		print('Starting patching plt section...')
 
+		_wait_for_auto_analysis()
 		patch_plt()
 
 		print('Plt patcher finished.')
