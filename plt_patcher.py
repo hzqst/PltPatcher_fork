@@ -7,6 +7,63 @@ import idc
 import idaapi
 import idautils
 import ida_segment
+import ida_netnode
+import ida_kernwin
+
+NETNODE_AUTOSTART = "$ plt_patcher.autostart"
+
+def _get_autostart():
+	"""Read the autostart preference from the IDB. Defaults to True."""
+	node = ida_netnode.netnode(NETNODE_AUTOSTART)
+	val = node.altval(0)  # 0 = not set (defaults True), 1 = off, 2 = on
+	return val != 1
+
+def _set_autostart(enabled):
+	"""Persist the autostart preference into the IDB."""
+	node = ida_netnode.netnode(NETNODE_AUTOSTART, 0, True)
+	node.altset(0, 1 if not enabled else 2)
+
+CONFIG_ACTION_ID = "plt_patcher:configure"
+CONFIG_ACTION_LABEL = "PLT Patcher Configuration"
+
+class PltPatcherConfigHandler(idaapi.action_handler_t):
+	def __init__(self, plugin):
+		idaapi.action_handler_t.__init__(self)
+		self.plugin = plugin
+
+	def activate(self, ctx):
+		current = self.plugin.autostart
+		result = ida_kernwin.ask_yn(
+			1 if current else 0,
+			"Auto-patch PLT section when IDA opens this database?"
+		)
+		if result == -1:  # cancelled
+			return 0
+		new_autostart = result == 1
+		if new_autostart != current:
+			self.plugin.autostart = new_autostart
+			_set_autostart(new_autostart)
+			print(f"[PltPatcher] Autostart {'enabled' if new_autostart else 'disabled'}")
+		return 1
+
+	def update(self, ctx):
+		return idaapi.AST_ENABLE_ALWAYS
+
+class PltPatcherUIHooks(ida_kernwin.UI_Hooks):
+	"""Defers menu attachment and autostart until the UI is fully ready."""
+
+	def __init__(self, plugin):
+		super().__init__()
+		self.plugin = plugin
+
+	def ready_to_run(self):
+		ida_kernwin.attach_action_to_menu(
+			"Edit/Plugins/", CONFIG_ACTION_ID, idaapi.SETMENU_APP
+		)
+		if self.plugin.autostart:
+			print("[PltPatcher] Auto-patching PLT section...")
+			self.plugin.run(0)
+		self.unhook()
 
 def get_dynamic_struct():
 	if get_dynamic_struct.dyn_data is None:
@@ -112,6 +169,10 @@ def patch_plt():
 			idc.set_name(got_plt_offs, f'{func_name}_ptr', idaapi.SN_FORCE)
 
 			if target_ea is not None:
+				# Skip if .got.plt entry already points to the target
+				if idaapi.get_qword(got_plt_offs) == target_ea:
+					continue
+
 				# Patch .got.plt entry to point to extern function
 				idaapi.put_qword(got_plt_offs, target_ea)
 				idaapi.add_dref(got_plt_offs, target_ea, idaapi.dr_O)
@@ -132,7 +193,7 @@ def patch_plt():
 				print(f'!!! Failed to find/create {got_plt_offs:x} [{func_name}] function in exports')
 
 class PltPatcher(idaapi.plugin_t):
-	flags = idaapi.PLUGIN_UNL
+	flags = idaapi.PLUGIN_KEEP
 	comment = 'Plt Patcher'
 	help = 'Patches plt sections when IDA fails'
 	wanted_name = 'Patch Plt Section'
@@ -140,6 +201,24 @@ class PltPatcher(idaapi.plugin_t):
 	def init(self):
 		if 'ELF64' not in idaapi.get_file_type_name():
 			return idaapi.PLUGIN_SKIP
+
+		self.autostart = _get_autostart()
+
+		ida_kernwin.register_action(
+			ida_kernwin.action_desc_t(
+				CONFIG_ACTION_ID,
+				CONFIG_ACTION_LABEL,
+				PltPatcherConfigHandler(self),
+			)
+		)
+
+		self._ui_hooks = PltPatcherUIHooks(self)
+		self._ui_hooks.hook()
+
+		if self.autostart:
+			print('[PltPatcher] Plugin loaded, PLT will be auto-patched')
+		else:
+			print('[PltPatcher] Plugin loaded, use Edit -> Plugins -> Patch Plt Section to run manually')
 
 		return idaapi.PLUGIN_KEEP
 
@@ -151,7 +230,9 @@ class PltPatcher(idaapi.plugin_t):
 		print('Plt patcher finished.')
 
 	def term(self):
-		pass
+		if hasattr(self, '_ui_hooks'):
+			self._ui_hooks.unhook()
+		ida_kernwin.unregister_action(CONFIG_ACTION_ID)
 
 
 def PLUGIN_ENTRY():
