@@ -3,25 +3,81 @@
 # Copyright (c) 2025 GAMMACASE
 # https://github.com/GAMMACASE/PltPatcher
 
+import json
+import os
+
 import idc
 import idaapi
 import idautils
 import ida_segment
-import ida_netnode
 import ida_kernwin
 
-NETNODE_AUTOSTART = "$ plt_patcher.autostart"
+try:
+	import ida_diskio
+except ImportError:
+	ida_diskio = None
+
+CONFIG_FILENAME = "plt_patcher.json"
+DEFAULT_AUTOSTART = True
+
+def _get_user_idadir():
+	for module in (idaapi, globals().get("ida_diskio")):
+		if module is None:
+			continue
+		getter = getattr(module, "get_user_idadir", None)
+		if getter is None:
+			continue
+		try:
+			user_dir = getter()
+		except Exception as exc:
+			print(f"[PltPatcher] Failed to query IDA user directory: {exc}")
+			continue
+		if user_dir:
+			return user_dir
+
+	user_dir = os.environ.get("IDAUSR")
+	if user_dir:
+		return user_dir
+
+	return os.path.join(os.path.expanduser("~"), ".idapro")
+
+def _get_config_path():
+	return os.path.join(_get_user_idadir(), CONFIG_FILENAME)
 
 def _get_autostart():
-	"""Read the autostart preference from the IDB. Defaults to True."""
-	node = ida_netnode.netnode(NETNODE_AUTOSTART)
-	val = node.altval(0)  # 0 = not set (defaults True), 1 = off, 2 = on
-	return val != 1
+	"""Read the autostart preference from the current-user config."""
+	path = _get_config_path()
+	try:
+		with open(path, "r", encoding="utf-8") as config_file:
+			config = json.load(config_file)
+	except FileNotFoundError:
+		return DEFAULT_AUTOSTART
+	except Exception as exc:
+		print(f"[PltPatcher] Failed to read config '{path}': {exc}")
+		return DEFAULT_AUTOSTART
+
+	autostart = config.get("autostart")
+	if isinstance(autostart, bool):
+		return autostart
+
+	print(f"[PltPatcher] Invalid autostart config in '{path}', using default")
+	return DEFAULT_AUTOSTART
 
 def _set_autostart(enabled):
-	"""Persist the autostart preference into the IDB."""
-	node = ida_netnode.netnode(NETNODE_AUTOSTART, 0, True)
-	node.altset(0, 1 if not enabled else 2)
+	"""Persist the autostart preference into the current-user config."""
+	path = _get_config_path()
+	try:
+		config_dir = os.path.dirname(path)
+		if config_dir:
+			os.makedirs(config_dir, exist_ok=True)
+		with open(path, "w", encoding="utf-8") as config_file:
+			json.dump({"autostart": bool(enabled)}, config_file, indent=2)
+			config_file.write("\n")
+	except Exception as exc:
+		print(f"[PltPatcher] Failed to persist autostart config '{path}': {exc}")
+		return False
+
+	return True
 
 CONFIG_ACTION_ID = "plt_patcher:configure"
 CONFIG_ACTION_LABEL = "PLT Patcher Configuration"
@@ -35,15 +91,17 @@ class PltPatcherConfigHandler(idaapi.action_handler_t):
 		current = self.plugin.autostart
 		result = ida_kernwin.ask_yn(
 			1 if current else 0,
-			"Auto-patch PLT section when IDA opens this database?"
+			"Auto-patch PLT section when this user opens ELF64 databases?"
 		)
 		if result == -1:  # cancelled
 			return 0
 		new_autostart = result == 1
 		if new_autostart != current:
 			self.plugin.autostart = new_autostart
-			_set_autostart(new_autostart)
+			saved = _set_autostart(new_autostart)
 			print(f"[PltPatcher] Autostart {'enabled' if new_autostart else 'disabled'}")
+			if not saved:
+				print("[PltPatcher] Autostart change applies to this session only")
 		return 1
 
 	def update(self, ctx):
