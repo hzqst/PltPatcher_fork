@@ -193,7 +193,7 @@ def patch_plt():
 				print(f'!!! Failed to find/create {got_plt_offs:x} [{func_name}] function in exports')
 
 class PltPatcher(idaapi.plugin_t):
-	flags = idaapi.PLUGIN_KEEP
+	flags = idaapi.PLUGIN_FIX
 	comment = 'Plt Patcher'
 	help = 'Patches plt sections when IDA fails'
 	wanted_name = 'Patch Plt Section'
